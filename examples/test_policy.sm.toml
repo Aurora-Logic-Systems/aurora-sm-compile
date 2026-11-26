@@ -1,0 +1,10 @@
+﻿version = 1
+initial_state = "idle"
+
+[transitions]
+idle = ["running"]
+running = ["running", "done"]
+done = []
+
+[tool_rules.open]
+allowed_states = ["idle"]

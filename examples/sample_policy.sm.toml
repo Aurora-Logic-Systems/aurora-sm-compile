@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sample .sm policy template (policy version 1).
+#
+# This is SOURCE TEXT, not a signable payload. Convert it to the equivalent
+# JSON document before hashing and signing. Do not sign this TOML file.
+#
+# Mapping: TOML table -> JSON object, array -> array,
+#          string -> string, integer -> integer.
+# Comments are not part of the payload.
+
+version = 1
+initial_state = "idle"
+
+# State name = permitted successor states. An empty array marks a terminal state.
+[transitions]
+idle = ["running"]
+running = ["running", "done"]
+done = []
+
+# One table per tool name.
+[tool_rules.open]
+allowed_states = ["idle"]
