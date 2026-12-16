@@ -4,8 +4,9 @@ use sha2::{Digest, Sha256};
 
 use crate::*;
 
-// Provisional known-answer vector from the handoff brief. It was produced by
-// separate tooling. Never regenerate these values with the code under test.
+// Known-answer vector for wire-spec v0.1.1 (container format 2). It was
+// produced by separate tooling (Python `cryptography`). Never regenerate these
+// values with the code under test.
 // The seed is the public RFC 8032 test 1 seed: TEST USE ONLY.
 const KAT_SOURCE: &[u8] = include_bytes!("../tests/fixtures/sample_policy.sm.toml");
 const KAT_SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
@@ -13,10 +14,13 @@ const KAT_PUBLIC: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a
 const KAT_PAYLOAD_LEN: usize = 160;
 const KAT_PAYLOAD: &str = r#"{"initial_state":"idle","tool_rules":{"open":{"allowed_states":["idle"]}},"transitions":{"done":[],"idle":["running"],"running":["running","done"]},"version":1}"#;
 const KAT_PAYLOAD_SHA256: &str = "689e40c5a2d5d05bfe7b1517c7d5e9fc4e980873d58c442cb598ac037ed86214";
-const KAT_SIGNATURE: &str = "6b66b879324b31acee4308e901910da55412d91025eab6555008cd5f49c9058ecf0144c1110733a4dfea7cd8dec34a339e7f05fee04ec32fe78e78c789a45908";
-const KAT_ARCHIVE_LEN: usize = 265;
-const KAT_ARCHIVE_SHA256: &str = "5b0305c99fbd6592403a6a14afd2e14a52ef35720acba1ce0c74da36c41a6128";
-const KAT_ARCHIVE: &str = "534d504b01689e40c5a2d5d05bfe7b1517c7d5e9fc4e980873d58c442cb598ac037ed862146b66b879324b31acee4308e901910da55412d91025eab6555008cd5f49c9058ecf0144c1110733a4dfea7cd8dec34a339e7f05fee04ec32fe78e78c789a45908000000a07b22696e697469616c5f7374617465223a2269646c65222c22746f6f6c5f72756c6573223a7b226f70656e223a7b22616c6c6f7765645f737461746573223a5b2269646c65225d7d7d2c227472616e736974696f6e73223a7b22646f6e65223a5b5d2c2269646c65223a5b2272756e6e696e67225d2c2272756e6e696e67223a5b2272756e6e696e67222c22646f6e65225d7d2c2276657273696f6e223a317d";
+const KAT_AUTH_HEADER: &str = "534d504b0200010101010000000000a0";
+/// SHA-256(auth_header || payload): the digest field and package fingerprint.
+const KAT_DIGEST: &str = "043a6ade8232bdac6c3666589ec1cac101cefe2a9261917da9be6975e6277d18";
+const KAT_SIGNATURE: &str = "9847d961f1b872376e09c089535293d8fe276a6e96d9f92e9f3f08e42a386a631452b49298d1df04c84f768208901aeb41d5dfebce10e8cced9d9a5f712d440c";
+const KAT_ARCHIVE_LEN: usize = 272;
+const KAT_ARCHIVE_SHA256: &str = "de6f1a22a5d8a6baf372081b41138d4897b51825222bc0d353bf512237c05b67";
+const KAT_ARCHIVE: &str = "534d504b0200010101010000000000a0043a6ade8232bdac6c3666589ec1cac101cefe2a9261917da9be6975e6277d189847d961f1b872376e09c089535293d8fe276a6e96d9f92e9f3f08e42a386a631452b49298d1df04c84f768208901aeb41d5dfebce10e8cced9d9a5f712d440c7b22696e697469616c5f7374617465223a2269646c65222c22746f6f6c5f72756c6573223a7b226f70656e223a7b22616c6c6f7765645f737461746573223a5b2269646c65225d7d7d2c227472616e736974696f6e73223a7b22646f6e65223a5b5d2c2269646c65223a5b2272756e6e696e67225d2c2272756e6e696e67223a5b2272756e6e696e67222c22646f6e65225d7d2c2276657273696f6e223a317d";
 
 fn unhex(s: &str) -> Vec<u8> {
     assert_eq!(s.len() % 2, 0);
@@ -34,13 +38,23 @@ fn public() -> [u8; 32] {
     unhex(KAT_PUBLIC).try_into().unwrap()
 }
 
-/// Packages arbitrary bytes with a correct digest and signature. Test only:
-/// the library has no way to sign unvalidated input.
+/// The 16 authenticated header bytes for a payload of `len` bytes, written
+/// out from the wire specification rather than taken from the library.
+fn spec_header(len: usize) -> Vec<u8> {
+    let mut h = b"SMPK\x02\x00\x01\x01\x01\x01\x00\x00".to_vec();
+    h.extend_from_slice(&u32::try_from(len).unwrap().to_be_bytes());
+    h
+}
+
+/// Packages arbitrary bytes with a correct digest and signature over
+/// `header[0..16] || payload`. Test only: the library has no way to sign
+/// unvalidated input.
 fn forge(payload: &[u8]) -> Vec<u8> {
-    let mut a = b"SMPK\x01".to_vec();
-    a.extend_from_slice(&Sha256::digest(payload));
-    a.extend_from_slice(&SigningKey::from_bytes(&seed()).sign(payload).to_bytes());
-    a.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+    let mut message = spec_header(payload.len());
+    message.extend_from_slice(payload);
+    let mut a = spec_header(payload.len());
+    a.extend_from_slice(&Sha256::digest(&message));
+    a.extend_from_slice(&SigningKey::from_bytes(&seed()).sign(&message).to_bytes());
     a.extend_from_slice(payload);
     a
 }
@@ -64,13 +78,15 @@ fn known_answer() {
     let payload = &archive[HEADER_LEN..];
     assert_eq!(payload.len(), KAT_PAYLOAD_LEN);
     assert_eq!(payload, KAT_PAYLOAD.as_bytes());
-    assert_eq!(&archive[101..105], &[0, 0, 0, 0xa0]);
+    assert_eq!(&archive[..16], unhex(KAT_AUTH_HEADER));
+    assert_eq!(&archive[12..16], &[0, 0, 0, 0xa0]);
     assert_eq!(Sha256::digest(payload).to_vec(), unhex(KAT_PAYLOAD_SHA256));
-    assert_eq!(&archive[5..37], unhex(KAT_PAYLOAD_SHA256));
-    assert_eq!(&archive[37..101], unhex(KAT_SIGNATURE));
+    assert_eq!(&archive[16..48], unhex(KAT_DIGEST));
+    assert_eq!(&archive[48..112], unhex(KAT_SIGNATURE));
 
     let package = read(&unhex(KAT_ARCHIVE)).unwrap();
     assert_eq!(package.payload(), KAT_PAYLOAD.as_bytes());
+    assert_eq!(package.fingerprint().to_vec(), unhex(KAT_DIGEST));
     assert_eq!(package.policy(), &Policy::from_toml(KAT_SOURCE).unwrap());
     assert_eq!(package.policy().to_canonical_json(), package.payload());
 }
@@ -79,7 +95,8 @@ fn known_answer() {
 fn constants() {
     assert_eq!(MAX_POLICY_BYTES, 1_048_576);
     assert_eq!(MAX_INPUT_BYTES, 1_048_576);
-    assert_eq!((HEADER_LEN, FORMAT_VERSION, SEED_LEN), (105, 1, 32));
+    assert_eq!((HEADER_LEN, FORMAT_VERSION, SEED_LEN), (112, 2, 32));
+    assert_eq!(MAX_PACKAGE_BYTES, 1_048_688);
 }
 
 // --- Canonical form ---------------------------------------------------------
@@ -541,7 +558,7 @@ fn declared_length_is_checked_before_the_body() {
     for declared in [MAX_POLICY_BYTES as u32 + 1, u32::MAX] {
         // Header only: the limit check must come before the length match.
         let mut header = unhex(KAT_ARCHIVE)[..HEADER_LEN].to_vec();
-        header[101..105].copy_from_slice(&declared.to_be_bytes());
+        header[12..16].copy_from_slice(&declared.to_be_bytes());
         assert!(matches!(
             read(&header),
             Err(Error::PayloadTooLarge { len }) if len == u64::from(declared)
@@ -585,15 +602,23 @@ fn flip_every_region() {
     for i in 0..4 {
         assert!(matches!(flipped(i), Error::BadMagic));
     }
-    assert!(matches!(flipped(4), Error::UnsupportedVersion(0)));
-    for i in 5..37 {
+    assert!(matches!(flipped(4), Error::UnsupportedVersion(3)));
+    for i in 5..8 {
+        assert!(matches!(flipped(i), Error::UnsupportedSpecVersion(_)));
+    }
+    assert!(matches!(flipped(8), Error::UnsupportedHashAlgorithm(0)));
+    assert!(matches!(flipped(9), Error::UnsupportedSignatureAlgorithm(0)));
+    for i in 10..12 {
+        assert!(matches!(flipped(i), Error::ReservedNonZero));
+    }
+    assert!(matches!(flipped(12), Error::PayloadTooLarge { .. }));
+    assert!(matches!(flipped(15), Error::LengthMismatch { .. }));
+    for i in 16..48 {
         assert!(matches!(flipped(i), Error::DigestMismatch));
     }
-    for i in 37..101 {
+    for i in 48..112 {
         assert!(matches!(flipped(i), Error::BadSignature));
     }
-    assert!(matches!(flipped(101), Error::PayloadTooLarge { .. }));
-    assert!(matches!(flipped(104), Error::LengthMismatch { .. }));
     for i in HEADER_LEN..KAT_ARCHIVE_LEN {
         assert!(matches!(flipped(i), Error::DigestMismatch));
     }
@@ -618,18 +643,30 @@ fn every_truncation_and_an_appended_byte() {
 #[test]
 fn check_order() {
     let mut a = unhex(KAT_ARCHIVE);
-    a[37] ^= 1; // signature
-    a[5] ^= 1; // digest
+    a[48] ^= 1; // signature
+    a[16] ^= 1; // digest
     assert!(matches!(read(&a), Err(Error::DigestMismatch)));
     a.push(0); // length match
     assert!(matches!(read(&a), Err(Error::LengthMismatch { .. })));
-    a[101] = 0xff; // length limit
+    a[12] = 0xff; // length limit
     assert!(matches!(read(&a), Err(Error::PayloadTooLarge { .. })));
-    a[4] = 2;
-    assert!(matches!(read(&a), Err(Error::UnsupportedVersion(2))));
+    a[10] = 1; // reserved
+    assert!(matches!(read(&a), Err(Error::ReservedNonZero)));
+    a[9] = 2; // signature algorithm
+    assert!(matches!(read(&a), Err(Error::UnsupportedSignatureAlgorithm(2))));
+    a[8] = 2; // hash algorithm
+    assert!(matches!(read(&a), Err(Error::UnsupportedHashAlgorithm(2))));
+    a[7] = 0; // spec version
+    assert!(matches!(read(&a), Err(Error::UnsupportedSpecVersion([0, 1, 0]))));
+    a[4] = 1; // format 1 is a downgrade, not a fallback
+    assert!(matches!(read(&a), Err(Error::UnsupportedVersion(1))));
     a[0] = 0;
     assert!(matches!(read(&a), Err(Error::BadMagic)));
-    assert!(matches!(read(&a[..104]), Err(Error::FileTooShort)));
+    assert!(matches!(read(&a[..111]), Err(Error::FileTooShort)));
+    // The pinned key is checked before any byte of the archive.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    assert!(matches!(read_package(&a, &identity), Err(Error::InvalidPublicKey)));
 }
 
 #[test]
@@ -647,31 +684,40 @@ fn changed_payload_with_recomputed_digest_fails_the_signature() {
     // Still a valid policy: only the tool name changes.
     let changed = KAT_PAYLOAD.replace("\"open\"", "\"shut\"");
     a[HEADER_LEN..].copy_from_slice(changed.as_bytes());
-    let digest = Sha256::digest(&a[HEADER_LEN..]);
-    a[5..37].copy_from_slice(&digest);
+    let mut message = a[..16].to_vec();
+    message.extend_from_slice(changed.as_bytes());
+    let digest = Sha256::digest(&message);
+    a[16..48].copy_from_slice(&digest);
     assert!(matches!(read(&a), Err(Error::BadSignature)));
 }
 
 #[test]
 fn payload_is_not_parsed_before_authentication() {
     let mut a = forge(b"not json");
-    a[37] ^= 1;
+    a[48] ^= 1;
     assert!(matches!(read(&a), Err(Error::BadSignature)));
 }
 
 #[test]
 fn strict_verification_rejects_a_small_order_key() {
     // With the identity point as key and as R, and s = 0, the permissive
-    // equation holds for every message.
+    // equation holds for every message. wire-spec v0.1.1 section 5.4 rejects
+    // a small-order key when it is pinned, before the archive is read.
     let mut identity = [0u8; 32];
     identity[0] = 1;
     let mut a = unhex(KAT_ARCHIVE);
-    a[37..101].fill(0);
-    a[37] = 1;
+    a[48..112].fill(0);
+    a[48] = 1;
     assert!(matches!(
         read_package(&a, &identity),
-        Err(Error::BadSignature)
+        Err(Error::InvalidPublicKey)
     ));
+    assert!(matches!(
+        read_package_from(a.as_slice(), &identity),
+        Err(Error::InvalidPublicKey)
+    ));
+    // The same forged signature also fails against the real key.
+    assert!(matches!(read(&a), Err(Error::BadSignature)));
 }
 
 #[test]

@@ -66,7 +66,14 @@ pub enum Error {
     },
     FileTooShort,
     BadMagic,
+    /// Container format byte (offset 4) is not [`crate::FORMAT_VERSION`].
     UnsupportedVersion(u8),
+    /// Wire spec version bytes (offsets 5 to 7) are not `0.1.1`.
+    UnsupportedSpecVersion([u8; 3]),
+    UnsupportedHashAlgorithm(u8),
+    UnsupportedSignatureAlgorithm(u8),
+    /// Reserved header bytes (offsets 10 to 11) are not zero.
+    ReservedNonZero,
     /// The file is truncated or has trailing bytes.
     LengthMismatch {
         declared: u32,
@@ -102,6 +109,14 @@ impl fmt::Display for Error {
             ),
             Error::BadMagic => write!(f, "bad magic: not an SMPK container"),
             Error::UnsupportedVersion(v) => write!(f, "unsupported container format version {v}"),
+            Error::UnsupportedSpecVersion([a, b, c]) => {
+                write!(f, "unsupported wire spec version {a}.{b}.{c}")
+            }
+            Error::UnsupportedHashAlgorithm(id) => write!(f, "unsupported hash algorithm id {id}"),
+            Error::UnsupportedSignatureAlgorithm(id) => {
+                write!(f, "unsupported signature algorithm id {id}")
+            }
+            Error::ReservedNonZero => write!(f, "reserved header bytes are not zero"),
             Error::LengthMismatch { declared } => write!(
                 f,
                 "bytes after the header do not match the declared payload length {declared}"
@@ -119,6 +134,27 @@ impl std::error::Error for Error {
         match self {
             Error::Io(e) => Some(e),
             _ => None,
+        }
+    }
+}
+
+impl From<crate::package::PackageError> for Error {
+    fn from(e: crate::package::PackageError) -> Self {
+        use crate::package::PackageError as P;
+        match e {
+            P::InvalidPublicKey => Error::InvalidPublicKey,
+            P::FileTooShort { .. } => Error::FileTooShort,
+            P::BadMagic => Error::BadMagic,
+            P::UnsupportedVersion(v) => Error::UnsupportedVersion(v),
+            P::UnsupportedSpecVersion(v) => Error::UnsupportedSpecVersion(v),
+            P::UnsupportedHashAlgorithm(id) => Error::UnsupportedHashAlgorithm(id),
+            P::UnsupportedSignatureAlgorithm(id) => Error::UnsupportedSignatureAlgorithm(id),
+            P::ReservedNonZero => Error::ReservedNonZero,
+            P::PayloadTooLarge { len } => Error::PayloadTooLarge { len },
+            P::LengthMismatch { declared } => Error::LengthMismatch { declared },
+            P::DigestMismatch => Error::DigestMismatch,
+            P::BadSignature => Error::BadSignature,
+            P::Io { kind, message } => Error::Io(std::io::Error::new(kind, message)),
         }
     }
 }
